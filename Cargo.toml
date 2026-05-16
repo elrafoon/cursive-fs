@@ -2,6 +2,12 @@
 name = "cursive-fs"
 version = "0.1.0"
 edition = "2024"
+authors = ["Stanislav Ravas <ravas@tind.sk>"]
+description = "Filesystem browsing dialog for cursive TUI"
+repository = "https://github.com/elrafoon/cursive-fs.git"
+license = "MIT"
+license-file = "LICENSE"
+keywords = ["cursive", "TUI", "filesystem", "browser"]
 
 [dependencies]
 cursive = "0.21.1"
