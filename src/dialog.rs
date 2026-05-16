@@ -5,16 +5,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cursive::Cursive;
+use cursive::Vec2;
 use cursive::traits::*;
+use cursive::view::{View, ViewWrapper};
 use cursive::views::{Checkbox, Dialog, DummyView, EditView, LinearLayout, SelectView, TextView};
 
 use crate::fs::{self, Entry};
 use crate::{IoMode, ObjectType};
 
-/// Width of the dialog's content column, in cells.
-const CONTENT_WIDTH: usize = 64;
-/// Height of the scrollable directory listing, in rows.
-const LIST_HEIGHT: usize = 14;
+/// Fraction of the space offered by the terminal the dialog aims to occupy.
+const WIDTH_RATIO: f32 = 0.6;
+const HEIGHT_RATIO: f32 = 0.7;
+/// The dialog content never shrinks below this size, so it stays usable on
+/// small terminals.
+const MIN_SIZE: (usize, usize) = (48, 14);
+/// ...nor grows beyond this, so fields stay readable on very large terminals.
+const MAX_SIZE: (usize, usize) = (110, 40);
 
 /// Hands out a unique id per dialog so several can coexist without name clashes.
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -200,25 +206,24 @@ impl FileDialog {
             checkbox
         };
 
+        // The directory listing is the greedy child: it soaks up whatever
+        // vertical space is left once the fixed-height rows are placed. Every
+        // field stretches to the dialog's current width.
         let layout = LinearLayout::vertical()
             .child(TextView::new("Location:"))
-            .child(path_edit.with_name(names.path.clone()).fixed_width(CONTENT_WIDTH))
+            .child(path_edit.with_name(names.path.clone()).full_width())
             .child(DummyView)
             .child(
                 select
                     .with_name(names.list.clone())
                     .scrollable()
-                    .fixed_size((CONTENT_WIDTH, LIST_HEIGHT)),
+                    .full_screen(),
             )
             .child(DummyView)
             .child(
                 LinearLayout::horizontal()
                     .child(TextView::new("Name: "))
-                    .child(
-                        name_edit
-                            .with_name(names.name.clone())
-                            .fixed_width(CONTENT_WIDTH - 6),
-                    ),
+                    .child(name_edit.with_name(names.name.clone()).full_width()),
             )
             .child(
                 LinearLayout::horizontal()
@@ -226,7 +231,10 @@ impl FileDialog {
                     .child(TextView::new(" Show hidden files")),
             );
 
-        let mut dialog = Dialog::around(layout).title(title);
+        // Size the whole dialog as a fraction of the terminal, re-evaluated on
+        // every (re)layout so it tracks terminal resizes.
+        let content = Proportional::new(layout, WIDTH_RATIO, HEIGHT_RATIO);
+        let mut dialog = Dialog::around(content).title(title);
 
         // "New Folder" is only meaningful when the user may create things.
         if io_mode == IoMode::Write {
@@ -630,5 +638,47 @@ fn submit_label(object_type: ObjectType, io_mode: IoMode) -> &'static str {
         (ObjectType::File, IoMode::Read) => "Open",
         (ObjectType::File, IoMode::Write) => "Save",
         (ObjectType::Directory, _) => "Choose",
+    }
+}
+
+/// A view wrapper that requests a size proportional to the space offered by
+/// its parent, clamped to a usable range.
+///
+/// Because cursive recomputes layout on every terminal resize, wrapping the
+/// dialog content in this makes the dialog grow and shrink with the terminal
+/// instead of being pinned to fixed dimensions.
+struct Proportional<V> {
+    inner: V,
+    width_ratio: f32,
+    height_ratio: f32,
+    min: Vec2,
+    max: Vec2,
+}
+
+impl<V> Proportional<V> {
+    fn new(inner: V, width_ratio: f32, height_ratio: f32) -> Self {
+        Proportional {
+            inner,
+            width_ratio,
+            height_ratio,
+            min: Vec2::new(MIN_SIZE.0, MIN_SIZE.1),
+            max: Vec2::new(MAX_SIZE.0, MAX_SIZE.1),
+        }
+    }
+}
+
+impl<V: View> ViewWrapper for Proportional<V> {
+    cursive::wrap_impl!(self.inner: V);
+
+    fn wrap_required_size(&mut self, constraint: Vec2) -> Vec2 {
+        let scaled = Vec2::new(
+            (constraint.x as f32 * self.width_ratio) as usize,
+            (constraint.y as f32 * self.height_ratio) as usize,
+        );
+        // At least `min`, at most `max`, and never more than is on offer.
+        let desired = scaled.or_max(self.min).or_min(self.max).or_min(constraint);
+        // Let the child lay itself out within the size we will hand it.
+        self.inner.required_size(desired);
+        desired
     }
 }
